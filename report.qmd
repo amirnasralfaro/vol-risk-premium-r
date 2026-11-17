@@ -1,0 +1,564 @@
+---
+title: "Does VIX Overpredict Volatility?"
+subtitle: "VIX, GARCH forecasts and the volatility risk premium in SPY, 2005–2026"
+date: 2026-11-17
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show code"
+    theme: cosmo
+    fig-width: 9
+    fig-height: 4.8
+    fig-dpi: 150
+    execute:
+      echo: true
+  gfm:
+    toc: true
+    toc-depth: 2
+    fig-width: 9
+    fig-height: 4.8
+    fig-dpi: 120
+    execute:
+      echo: false
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    # A persistent folder: the self-contained HTML render deletes report_files/,
+    # which would break the images in report.md.
+    fig.path: "figures/"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/source_project.R")
+source_project()
+
+fmt <- \(x, digits = 1) formatC(x, format = "f", digits = digits, big.mark = ",")
+fmt_p <- \(p) ifelse(p < 0.001, "<0.001", formatC(p, format = "f", digits = 3))
+table_out <- \(df, ...) knitr::kable(df, format = "pipe", align = "l", ...)
+
+forecaster_labels <- c(
+  vix = "VIX", sGARCH = "GARCH(1,1)", gjrGARCH = "GJR-GARCH(1,1)"
+)
+```
+
+```{r}
+#| label: data
+forecasts <- readr::read_csv(FORECASTS_PATH, show_col_types = FALSE) |>
+  pivot_wider(names_from = model, values_from = forecast)
+
+# The VRP signal's expanding median is built on the full history from 2000,
+# then everything is trimmed to days with a GARCH forecast and a complete
+# 21-day forward window.
+study <- load_market_data() |>
+  add_realized_vol() |>
+  add_vrp() |>
+  add_vrp_signal() |>
+  filter(date >= EVAL_START, !is.na(rv_forward)) |>
+  inner_join(forecasts, by = "date")
+
+long <- study |>
+  select(date, realized = rv_forward, all_of(names(forecaster_labels))) |>
+  pivot_longer(-c(date, realized), names_to = "forecaster", values_to = "forecast") |>
+  mutate(forecaster = factor(forecaster_labels[forecaster], levels = forecaster_labels))
+```
+
+```{r}
+#| label: results
+accuracy <- forecast_accuracy(long)
+mz <- long |>
+  group_by(forecaster) |>
+  group_modify(\(d, key) mincer_zarnowitz(d$realized, d$forecast)) |>
+  ungroup()
+
+wide <- long |> pivot_wider(names_from = forecaster, values_from = forecast)
+dm_pair <- function(a, b) {
+  bind_rows(
+    diebold_mariano((wide[[a]] - wide$realized)^2, (wide[[b]] - wide$realized)^2) |>
+      mutate(loss = "Squared error"),
+    diebold_mariano(qlike_loss(wide$realized, wide[[a]]), qlike_loss(wide$realized, wide[[b]])) |>
+      mutate(loss = "QLIKE")
+  ) |>
+    mutate(comparison = paste(a, "vs", b), .before = 1)
+}
+dm <- bind_rows(
+  dm_pair("GARCH(1,1)", "VIX"),
+  dm_pair("GJR-GARCH(1,1)", "VIX"),
+  dm_pair("GJR-GARCH(1,1)", "GARCH(1,1)")
+)
+
+vrp_all <- summarise_vrp(study)
+episodes <- summarise_episodes(study)
+quintiles <- vrp_quintile_table(study)
+predictive <- vrp_predictive_regressions(study)
+trades <- monthly_trades(study)
+strategies <- strategy_summary(trades)
+filter_test <- vrp_filter_test(trades)
+by_offset <- strategy_by_offset(study)
+
+acc <- \(who, col) accuracy[[col]][accuracy$forecaster == who]
+mzv <- \(who, col) mz[[col]][mz$forecaster == who]
+ep <- \(pattern, col) episodes[[col]][grepl(pattern, episodes$episode)]
+strat <- \(who, col) strategies[[col]][strategies$strategy == who]
+pred <- \(who, col) predictive[[col]][predictive$outcome == who]
+dmv <- \(cmp, l, col) dm[[col]][dm$comparison == cmp & dm$loss == l]
+
+offset_summary <- by_offset |>
+  group_by(strategy) |>
+  summarise(
+    median_sharpe = median(sharpe),
+    min_sharpe = min(sharpe),
+    max_sharpe = max(sharpe),
+    median_mean_pnl = median(mean_pnl),
+    worst_trade = min(worst),
+    .groups = "drop"
+  )
+offset_p <- by_offset |> distinct(offset, filter_p_value)
+```
+
+## Summary
+
+The question is whether implied volatility, as measured by VIX, systematically
+overstates the volatility that SPY actually delivers over the following month,
+and whether a statistical model (GARCH) forecasts that volatility better.
+Using `r fmt(nrow(study), 0)` trading days from
+`r format(min(study$date), "%B %Y")` to `r format(max(study$date), "%B %Y")`:
+
+- **VIX overpredicts.** On average VIX was `r fmt(acc("VIX", "bias"))`
+  volatility points above the realized volatility of the next 21 trading days,
+  and it was above on `r fmt(acc("VIX", "pct_over"), 0)`% of days.
+- **GARCH is less biased but not clearly more accurate.** GJR-GARCH had the
+  lowest bias (`r fmt(acc("GJR-GARCH(1,1)", "bias"))` points) and lowest RMSE
+  (`r fmt(acc("GJR-GARCH(1,1)", "rmse"))` vs `r fmt(acc("VIX", "rmse"))` for VIX),
+  but the difference is not statistically significant (Diebold-Mariano
+  p = `r fmt_p(dmv("GJR-GARCH(1,1) vs VIX", "Squared error", "p_value"))`), and
+  VIX carries at least as much information: its Mincer-Zarnowitz R² is
+  `r fmt(mzv("VIX", "r_squared"), 3)` vs
+  `r fmt(mzv("GJR-GARCH(1,1)", "r_squared"), 3)`. GJR-GARCH does beat plain
+  GARCH significantly. All three forecasts fail the joint test of unbiasedness.
+- **The volatility risk premium is persistent but crash-prone.** VIX minus
+  realized volatility averaged `r fmt(vrp_all$mean_vrp)` points and was
+  positive `r fmt(vrp_all$pct_positive, 0)`% of the time. It turned sharply
+  negative when volatility exploded in late 2008 and February–March 2020; in
+  the slower 2022 bear market it stayed mostly positive.
+- **A high VRP does not predict calmer markets.** Holding today's realized
+  volatility fixed, a higher VRP predicts *higher* future volatility: VIX
+  embeds information about rises that trailing volatility misses.
+- **Selling volatility earned a premium, but conditioning on the VRP is not a
+  reliable edge.** A synthetic monthly short-variance position was profitable
+  in `r fmt(strat("Always short", "hit_rate"), 0)`% of months, with large losses
+  in crashes. Trading only when the VRP was high looked better in the baseline
+  backtest, but the improvement depends on the arbitrary day the monthly cycle
+  starts on, and is significant for only
+  `r fmt(100 * mean(offset_p$filter_p_value < 0.05), 0)`% of the 21 possible
+  start days.
+
+## Data and method
+
+**Data.** Daily SPY dividend-adjusted closes and VIX closes from Yahoo Finance
+via `quantmod`, `r format(DATA_START, "%Y")` to
+`r format(DATA_END, "%d %B %Y")`, saved as a snapshot in
+`data/market_data.csv` so results are reproducible.
+
+**Target: forward realized volatility.** VIX is the market's expected
+volatility of the S&P 500 over the next 30 calendar days, about 21 trading
+days. The matching target for a forecast made at the close of day *t* is
+
+$$
+RV_{t} = 100 \sqrt{\frac{252}{21} \sum_{i=1}^{21} r_{t+i}^2},
+$$
+
+where $r$ is the daily SPY log return. Squared returns are not demeaned,
+matching how VIX is constructed.
+
+**GARCH forecasts.** GARCH(1,1) and GJR-GARCH(1,1), each with a constant mean
+and Student-t errors, are estimated with `rugarch` on an expanding window that
+starts in January 2000. The first forecast is made on
+`r format(min(study$date), "%d %B %Y")`, leaving five years for the first
+estimate. Parameters are re-estimated every `r REFIT_EVERY` trading days.
+Between re-estimations, the latest parameters filter each new day's return
+before forecasting, so every forecast uses only data up to its own date. The
+21-day forecast is the sum of the model's daily variance forecasts for days
+*t*+1 to *t*+21, annualized on the same scale as VIX. A unit test confirms
+that altering future returns leaves past forecasts unchanged.
+
+**Evaluation.** Bias, RMSE, MAE and QLIKE (a loss on variances that is robust
+to noise in realized volatility). Mincer-Zarnowitz regressions of realized on
+forecast volatility test whether a forecast is unbiased and efficient
+(intercept 0, slope 1). Diebold-Mariano tests compare accuracy between pairs.
+Daily observations of 21-day windows overlap, so all regression standard
+errors are Newey-West with `r HAC_LAG` lags.
+
+**Volatility risk premium (VRP).** Two versions are used:
+
+- *Realized VRP* = VIX~t~ − RV~t~, the premium actually earned. It is only
+  known 21 days later.
+- *Ex-ante VRP* = VIX~t~ − trailing 21-day realized volatility. It is known on
+  day *t*, so it is the only version that can be used to predict anything.
+
+**Selling volatility.** No option prices are used. Instead, a short 21-day
+variance swap struck at VIX stands in for selling volatility. Its P&L in
+volatility points of vega notional is $(\text{VIX}^2 - RV^2) / (2\,\text{VIX})$,
+about VIX − RV when the two are close and much worse when realized volatility
+explodes. The strategy tests use non-overlapping monthly trades.
+
+## Does VIX overpredict realized volatility?
+
+```{r}
+#| label: fig-vix-rv
+#| fig-cap: "VIX and the realized volatility that followed."
+plot_vix_vs_realized(study)
+```
+
+VIX sat above subsequent realized volatility on most days. The exceptions are
+clustered in sharp volatility spikes (autumn 2008, May 2010, August 2011,
+August 2015, February 2018, March 2020 and April 2025), when realized
+volatility jumped past what VIX had priced.
+
+```{r}
+#| label: tbl-accuracy
+#| tbl-cap: "Forecast accuracy against 21-day forward realized volatility (volatility points)."
+accuracy |>
+  transmute(
+    Forecaster = forecaster,
+    `Mean forecast` = fmt(mean_forecast),
+    `Mean realized` = fmt(mean_realized),
+    Bias = fmt(bias, 2),
+    RMSE = fmt(rmse, 2),
+    MAE = fmt(mae, 2),
+    QLIKE = fmt(qlike, 3),
+    `% days over-predicted` = fmt(pct_over, 0)
+  ) |>
+  table_out()
+```
+
+All three forecasts are biased upward on average, but VIX is by far the most
+biased: `r fmt(acc("VIX", "bias"))` points versus
+`r fmt(acc("GARCH(1,1)", "bias"))` for GARCH and
+`r fmt(acc("GJR-GARCH(1,1)", "bias"))` for GJR-GARCH. Because VIX is a
+risk-neutral price rather than a pure forecast, this gap is expected. It is
+the premium option buyers pay for insurance against volatility spikes.
+
+## Does GARCH forecast better?
+
+```{r}
+#| label: tbl-mz
+#| tbl-cap: "Mincer-Zarnowitz regressions: realized = α + β × forecast. Newey-West standard errors in parentheses. The Wald test is of α = 0 and β = 1 jointly."
+mz |>
+  transmute(
+    Forecaster = forecaster,
+    `α` = sprintf("%s (%s)", fmt(alpha, 2), fmt(alpha_se, 2)),
+    `β` = sprintf("%s (%s)", fmt(beta, 2), fmt(beta_se, 2)),
+    `R²` = fmt(r_squared, 3),
+    `Wald χ²` = fmt(wald, 1),
+    `p-value` = fmt_p(p_value)
+  ) |>
+  table_out()
+```
+
+```{r}
+#| label: fig-mz
+#| fig-cap: "Realized against forecast volatility. A perfect forecast lies on the dashed line."
+#| fig-height: 4
+plot_forecast_scatter(long)
+```
+
+The regressions separate *level* from *information*:
+
+- **VIX** has the slope closest to one (`r fmt(mzv("VIX", "beta"), 2)`) and the
+  highest R² (`r fmt(mzv("VIX", "r_squared"), 3)`). It ranks volatile and calm
+  months well, but its level is too high, so the unbiasedness test rejects
+  emphatically (p `r fmt_p(mzv("VIX", "p_value"))`). Subtracting its average
+  bias alone would cut its RMSE from `r fmt(acc("VIX", "rmse"), 2)` to
+  `r fmt(sqrt(acc("VIX", "rmse")^2 - acc("VIX", "bias")^2), 2)`, below both
+  GARCH models. That correction is estimated in-sample, though, so it is an
+  upper bound on what a real-time adjustment would achieve.
+- **GARCH and GJR-GARCH** have slopes well below one
+  (`r fmt(mzv("GARCH(1,1)", "beta"), 2)` and
+  `r fmt(mzv("GJR-GARCH(1,1)", "beta"), 2)`), so their forecasts are too
+  extreme. After a spike they predict more volatility than arrives, because
+  realized volatility mean-reverts faster than the fitted models assume.
+  GJR-GARCH, which lets falling markets raise volatility more than rising
+  ones, comes closest to passing (p = `r fmt_p(mzv("GJR-GARCH(1,1)", "p_value"))`).
+
+```{r}
+#| label: tbl-dm
+#| tbl-cap: "Diebold-Mariano tests. Mean loss difference is first-named minus second-named; negative favors the first."
+dm |>
+  transmute(
+    Comparison = comparison,
+    Loss = loss,
+    `Mean loss difference` = fmt(mean_diff, 3),
+    `t-stat` = fmt(t_stat, 2),
+    `p-value` = fmt_p(p_value)
+  ) |>
+  table_out()
+```
+
+On squared error, GJR-GARCH's advantage over VIX is not statistically
+significant, and on QLIKE the three are indistinguishable. The one clear
+ranking, on squared error only, is GJR-GARCH over plain GARCH
+(p = `r fmt_p(dmv("GJR-GARCH(1,1) vs GARCH(1,1)", "Squared error", "p_value"))`):
+the asymmetric response to negative returns matters for SPY.
+
+```{r}
+#| label: fig-bias
+#| fig-cap: "Trailing one-year forecast bias."
+plot_rolling_bias(long)
+```
+
+The bias is not constant. VIX over-predicts persistently in calm years, and
+all three forecasts swing to under-prediction in the year that contains a
+crash. GARCH's bias is noisier but centered nearer zero.
+
+## The volatility risk premium
+
+```{r}
+#| label: fig-vrp
+#| fig-cap: "Realized volatility risk premium: VIX minus subsequent 21-day realized volatility."
+plot_vrp(study)
+```
+
+Over the full sample the realized VRP averaged `r fmt(vrp_all$mean_vrp)`
+points (median `r fmt(vrp_all$median_vrp)`), was positive on
+`r fmt(vrp_all$pct_positive, 0)`% of days, and reached its minimum of
+`r fmt(vrp_all$worst_vrp)` on `r format(vrp_all$worst_date, "%d %B %Y")`,
+when VIX was still low just before the COVID crash. The distribution is
+skewed: many small positive premiums, and a few very large losses.
+
+```{r}
+#| label: tbl-episodes
+#| tbl-cap: "VRP during the three stress years and all other days (volatility points)."
+episodes |>
+  transmute(
+    Period = episode,
+    Days = days,
+    `Mean VIX` = fmt(mean_vix),
+    `Mean realized` = fmt(mean_rv),
+    `Mean VRP` = fmt(mean_vrp, 2),
+    `Median VRP` = fmt(median_vrp, 2),
+    `% days positive` = fmt(pct_positive, 0),
+    `Worst VRP` = fmt(worst_vrp),
+    `Worst day` = format(worst_date, "%Y-%m-%d")
+  ) |>
+  table_out()
+```
+
+```{r}
+#| label: fig-episodes
+#| fig-cap: "Forecasts and subsequent realized volatility in each stress year."
+#| fig-height: 8
+plot_episodes(long)
+```
+
+The three episodes behave differently:
+
+- **2008** is the only stress year with a negative average premium
+  (`r fmt(ep("2008", "mean_vrp"), 2)` points). The losses came from September
+  to November: VIX climbed from about 22 to over 60, but realized volatility
+  of 70 to 90 kept running ahead of it. The worst day was
+  `r format(ep("2008", "worst_date"), "%d %B")`.
+- **2020** had the single worst day in the sample, but the damage was
+  concentrated in late February and March. Once the shock passed, VIX stayed
+  high while realized volatility collapsed, and the premium for the year as a
+  whole was positive (`r fmt(ep("2020", "mean_vrp"), 2)` points).
+- **2022** was a long, grinding bear market without a volatility explosion.
+  VIX stayed elevated, realized volatility rarely exceeded it (worst
+  `r fmt(ep("2022", "worst_vrp"))` points), and the premium was positive on
+  `r fmt(ep("2022", "pct_positive"), 0)`% of days.
+
+The premium is lost when realized volatility *jumps* faster than VIX can
+reprice, not simply when markets fall.
+
+## Does a high VRP predict what comes next?
+
+The question is whether a high premium today tells us anything about future
+volatility, or about the returns from selling volatility. Only the ex-ante
+VRP (VIX minus trailing realized volatility) is known in advance, so it is the
+predictor throughout.
+
+```{r}
+#| label: fig-quintiles
+#| fig-cap: "Average outcomes over the next 21 trading days by ex-ante VRP quintile."
+#| fig-height: 4
+plot_quintiles(quintiles)
+```
+
+```{r}
+#| label: tbl-quintiles
+#| tbl-cap: "Ex-ante VRP quintiles (full-sample breakpoints; descriptive, not tradable)."
+quintiles |>
+  transmute(
+    Quintile = quintile,
+    `Ex-ante VRP` = fmt(mean_vrp_ex_ante),
+    VIX = fmt(mean_vix),
+    `Trailing RV` = fmt(mean_rv_trailing),
+    `Forward RV` = fmt(mean_rv_forward),
+    `Change in RV` = fmt(mean_rv_change),
+    `Short-var P&L` = fmt(mean_short_var_pnl, 2),
+    `% P&L > 0` = fmt(pct_pnl_positive, 0),
+    `SPY return (%)` = fmt(mean_spy_fwd_ret, 2)
+  ) |>
+  table_out()
+```
+
+```{r}
+#| label: tbl-predictive
+#| tbl-cap: "Predictive regressions on the ex-ante VRP (daily data, Newey-West standard errors)."
+predictive |>
+  transmute(
+    Outcome = outcome,
+    `VRP slope` = fmt(estimate, 3),
+    `Std. error` = fmt(std_error, 3),
+    `t-stat` = fmt(t_stat, 2),
+    `p-value` = fmt_p(p_value),
+    `R²` = fmt(r_squared, 3)
+  ) |>
+  table_out()
+```
+
+**Future volatility.** Unconditionally, a higher ex-ante VRP goes with
+slightly lower future volatility (slope `r fmt(pred("Future realized vol", "estimate"), 2)`,
+p = `r fmt_p(pred("Future realized vol", "p_value"))`). That is mostly
+mechanical: the lowest quintile is made of days just after a spike, when
+trailing volatility is above VIX and is about to fall. Once trailing
+volatility is held fixed, the sign flips. A higher VRP predicts *higher*
+future volatility (slope `r fmt(pred("Future realized vol, given trailing", "estimate"), 2)`,
+t = `r fmt(pred("Future realized vol, given trailing", "t_stat"), 1)`).
+Realized volatility tends to rise toward VIX, though it rarely gets all the
+way there. So a high VRP does not signal calm ahead; it signals that options
+are pricing a rise that is usually smaller than priced.
+
+**Short-volatility P&L.** Average short-variance P&L rises from quintile 2 to
+quintile 5 (`r fmt(quintiles$mean_short_var_pnl[2], 2)` to
+`r fmt(quintiles$mean_short_var_pnl[5], 2)` points). A linear regression,
+however, finds no significant relationship
+(p = `r fmt_p(pred("Short-variance P&L", "p_value"))`), because a few crash
+months dominate the variance.
+
+**SPY returns.** SPY's next-month return is highest in the top VRP quintile,
+in line with the finding that the variance premium predicts equity returns
+(Bollerslev, Tauchen and Zhou, 2009). The relationship is not linear, and the
+regression is insignificant here
+(p = `r fmt_p(pred("SPY 21-day return", "p_value"))`).
+
+### A tradable test: sell volatility only when the premium is high
+
+Each month a 21-day short variance swap is opened at the VIX strike. The
+filtered strategies trade only when the ex-ante VRP is above (or below) its
+median *to date*, which keeps the signal free of look-ahead. In months they
+skip they hold cash, which counts toward their Sharpe ratio.
+
+```{r}
+#| label: tbl-strategy
+#| tbl-cap: "Monthly short-variance strategies, non-overlapping trades (P&L in vol points of vega notional)."
+strategies |>
+  transmute(
+    Strategy = strategy,
+    `Months traded` = trades,
+    `Mean P&L per trade` = fmt(mean_pnl, 2),
+    `Annualized Sharpe` = fmt(sharpe, 2),
+    `Hit rate (%)` = fmt(hit_rate, 0),
+    `Worst trade` = fmt(worst),
+    `Total P&L` = fmt(total, 0)
+  ) |>
+  table_out()
+```
+
+```{r}
+#| label: fig-strategy
+#| fig-cap: "Cumulative P&L of the short-variance strategies."
+plot_strategy_pnl(trades)
+```
+
+In this baseline backtest, trades opened when the VRP was high earned
+`r fmt(filter_test$mean_high, 2)` points on average versus
+`r fmt(filter_test$mean_low, 2)` when it was low (Welch t = `r fmt(filter_test$t_stat, 2)`,
+p = `r fmt_p(filter_test$p_value)`). The high-VRP filter also avoided the
+worst trade, which was opened on
+`r format(trades$date[which.min(trades$short_var_pnl)], "%d %B %Y")` with VIX
+near `r fmt(trades$vix[which.min(trades$short_var_pnl)], 0)`.
+
+The result turns out to be fragile. Trades are placed every 21 days, and the
+day the cycle starts on is arbitrary. Rerunning the backtest for all 21
+possible start days gives:
+
+```{r}
+#| label: tbl-offsets
+#| tbl-cap: "Strategy results across all 21 monthly start days."
+offset_summary |>
+  transmute(
+    Strategy = strategy,
+    `Median Sharpe` = fmt(median_sharpe, 2),
+    `Sharpe range` = sprintf("%s to %s", fmt(min_sharpe, 2), fmt(max_sharpe, 2)),
+    `Median mean P&L` = fmt(median_mean_pnl, 2),
+    `Worst trade (any start)` = fmt(worst_trade)
+  ) |>
+  table_out()
+```
+
+The median Sharpe ratio of the high-VRP strategy
+(`r fmt(offset_summary$median_sharpe[offset_summary$strategy == "Short only when VRP high"], 2)`)
+is close to that of always selling
+(`r fmt(offset_summary$median_sharpe[offset_summary$strategy == "Always short"], 2)`).
+The high-versus-low difference is significant at 5% for only
+`r sum(offset_p$filter_p_value < 0.05)` of 21 start days (median
+p = `r fmt_p(median(offset_p$filter_p_value))`). The worst single trade also
+depends on the start day: a short entered with VIX in the mid-teens just
+before a crash loses far more than the baseline backtest's worst month. Which crash months happen to
+fall in which bucket drives most of the result, and with about 260 monthly
+trades there are too few crashes to tell a real signal from luck.
+
+## Conclusion
+
+VIX overpredicts realized volatility. The average gap is
+`r fmt(acc("VIX", "bias"))` volatility points, and VIX is too high on
+roughly five days in six. That gap is the volatility risk premium, the price
+of insurance against sudden spikes, and the insurance pays out mainly when
+realized volatility jumps faster than VIX can reprice: autumn 2008, March
+2020, and briefly in 2010, 2011, 2015, 2018 and 2025. A slow bear market like 2022
+does not trigger it.
+
+GARCH forecasts remove most of the bias, and GJR-GARCH is the best of the two
+models, but neither is reliably more accurate than VIX. Ranked by information
+content, VIX is at least as good. Its problem is level: it is too high, while
+GARCH's problem is over-reaction to recent shocks. A bias-corrected VIX, or a
+combination of VIX and GJR-GARCH, is the natural next step to test as a
+forecast.
+
+A high premium today does not predict calmer markets. Holding current
+volatility fixed, it predicts volatility *rising* toward VIX. Selling
+volatility earned a positive average premium with large, rare losses.
+Selling only when the premium is high looks attractive in a single backtest,
+but the evidence does not survive a simple robustness check, so it should not
+be treated as a reliable edge.
+
+## Limitations
+
+- **No option prices.** The short-volatility strategy is a synthetic variance
+  swap struck at VIX. Real implementation through SPX options or VIX futures
+  involves bid-ask spreads, margin calls, roll costs and the difference between
+  the VIX formula and a true variance-swap strike, all of which reduce returns.
+- **Index mismatch.** VIX is computed from S&P 500 index options; realized
+  volatility uses SPY, which tracks the index closely but not exactly.
+- **Close-to-close realized volatility** ignores overnight versus intraday
+  structure and is a noisy measure of true volatility. Intraday
+  (high-frequency) realized measures would be more precise.
+- **Volatility versus variance.** VIX is the square root of expected variance,
+  so by Jensen's inequality it slightly exceeds expected volatility even
+  without a premium. Part of the measured bias is this convexity effect.
+- **Few independent crashes.** About 22 years contain only a handful of
+  volatility explosions, and they dominate every tail statistic. Standard
+  errors that account for overlap cannot fix a small number of rare events.
+- **Model choices.** GARCH forecasts depend on the estimation window,
+  re-estimation frequency and error distribution. Only one configuration
+  (expanding window, monthly re-estimation, Student-t) was tested.
+- **Data source.** Yahoo Finance data is free and generally accurate but is
+  not an audited source, and adjusted prices are revised when dividends are
+  reprocessed. The committed snapshot keeps this analysis reproducible.
