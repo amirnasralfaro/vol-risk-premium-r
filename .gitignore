@@ -1,0 +1,13 @@
+# R session artefacts
+.Rhistory
+.RData
+.Rproj.user/
+.DS_Store
+
+# Quarto intermediates (rendered report.html / report.md are committed)
+/.quarto/
+report_files/libs/
+*_cache/
+
+# Private study notes, never published
+LEARNING.md
