@@ -1,14 +1,15 @@
 # Full pipeline: `make all`. Each step only reruns when its inputs change.
 
-.PHONY: all data forecasts test report clean
+.PHONY: all data forecasts test report refresh clean
 
 all: test report
 
 data: data/market_data.csv
 forecasts: output/garch_forecasts.csv
 
-# The data snapshot is committed; delete it (or run `make refresh`) to re-download.
-data/market_data.csv: scripts/01_download_data.R R/data.R R/config.R
+# The data snapshot is committed and only rebuilt when missing, so a fresh
+# clone reproduces the published numbers. `make refresh` re-downloads it.
+data/market_data.csv:
 	Rscript scripts/01_download_data.R
 
 output/garch_forecasts.csv: data/market_data.csv scripts/02_garch_forecasts.R R/garch.R R/config.R
