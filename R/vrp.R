@@ -248,8 +248,9 @@ vrp_filter_test <- function(trades) {
 strategy_by_offset <- function(df, h = HORIZON) {
   map(seq_len(h), \(offset) {
     trades <- monthly_trades(df, h, offset)
+    p_value <- vrp_filter_test(trades)$p_value
     strategy_summary(trades, h) |>
-      mutate(offset = offset, filter_p_value = vrp_filter_test(trades)$p_value)
+      mutate(offset = offset, filter_p_value = p_value)
   }) |>
     list_rbind()
 }
