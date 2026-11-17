@@ -24,7 +24,7 @@ garch_spec <- function(model = c("sGARCH", "gjrGARCH")) {
 #' @param n_origins Number of consecutive origins sharing one parameter fit.
 #' @param spec A `uGARCHspec` from `garch_spec()`.
 #' @param h Forecast horizon in trading days.
-#' @return Numeric vector of length `n_origins`: annualised forecast volatility
+#' @return Numeric vector of length `n_origins`: annualized forecast volatility
 #'   over days `origin + 1` to `origin + h`, `NA` if estimation failed.
 forecast_block <- function(returns, first_origin, n_origins, spec, h = HORIZON) {
   n_hold <- n_origins - 1
@@ -40,9 +40,9 @@ forecast_block <- function(returns, first_origin, n_origins, spec, h = HORIZON) 
 
   fc <- rugarch::ugarchforecast(fit, n.ahead = h, n.roll = n_hold)
 
-  # E[r^2] = sigma^2 + mu^2, matching the zero-mean realised-vol definition.
+  # E[r^2] = sigma^2 + mu^2, matching the zero-mean realized-vol definition.
   expected_sq <- rugarch::sigma(fc)^2 + rugarch::fitted(fc)^2
-  annualise_vol(colSums(expected_sq) / 100^2, h)
+  annualize_vol(colSums(expected_sq) / 100^2, h)
 }
 
 #' Rolling out-of-sample GARCH volatility forecasts

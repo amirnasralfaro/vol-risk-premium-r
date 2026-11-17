@@ -32,7 +32,7 @@ test_that("forecast volatility is close to the simulated process's level", {
   fc <- forecast_block(returns, 2500, n_origins = 1, spec = garch_spec("gjrGARCH"))
 
   long_run_daily_var <- 0.02 / (1 - 0.09 - 0.89)
-  long_run_vol <- annualise_vol(long_run_daily_var / 100^2 * 21, 21)
+  long_run_vol <- annualize_vol(long_run_daily_var / 100^2 * 21, 21)
 
   expect_length(fc, 1)
   expect_gt(fc, 0.3 * long_run_vol)

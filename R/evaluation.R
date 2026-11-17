@@ -24,8 +24,8 @@ hac_lm <- function(formula, data, lag = HAC_LAG) {
 
 #' QLIKE loss on variances
 #'
-#' Robust to noise in the realised-volatility proxy (Patton, 2011) and
-#' penalises under-prediction more than over-prediction.
+#' Robust to noise in the realized-volatility proxy (Patton, 2011) and
+#' penalizes under-prediction more than over-prediction.
 #'
 #' @param realized,forecast Volatilities (not variances).
 #' @return Per-observation loss; zero when the forecast is exact.
@@ -37,8 +37,8 @@ qlike_loss <- function(realized, forecast) {
 #' Accuracy statistics for each forecaster
 #'
 #' @param df Long tibble with `forecaster`, `forecast` and `realized`.
-#' @return One row per forecaster: mean forecast, mean realised, bias
-#'   (forecast minus realised), RMSE, MAE, QLIKE and share of over-predictions.
+#' @return One row per forecaster: mean forecast, mean realized, bias
+#'   (forecast minus realized), RMSE, MAE, QLIKE and share of over-predictions.
 forecast_accuracy <- function(df) {
   df |>
     group_by(forecaster) |>
@@ -57,7 +57,7 @@ forecast_accuracy <- function(df) {
 
 #' Mincer-Zarnowitz forecast-efficiency regression
 #'
-#' Regresses realised on forecast volatility. An unbiased, efficient forecast
+#' Regresses realized on forecast volatility. An unbiased, efficient forecast
 #' has intercept 0 and slope 1; the Wald test checks both jointly using the
 #' Newey-West covariance.
 #'

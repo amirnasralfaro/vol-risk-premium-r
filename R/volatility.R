@@ -16,39 +16,39 @@ rolling_sum <- function(x, n) {
   as.numeric(stats::filter(x, rep(1, n), sides = 1))
 }
 
-#' Annualise a sum of squared daily returns into volatility points
+#' Annualize a sum of squared daily returns into volatility points
 #'
 #' Uses the zero-mean convention, consistent with how VIX is quoted:
 #' 20 means 20% a year.
 #'
 #' @param sum_sq Sum of squared daily log returns over `h` days.
 #' @param h Number of days in the sum.
-#' @return Annualised volatility in percentage points.
-annualise_vol <- function(sum_sq, h, trading_days = TRADING_DAYS) {
+#' @return Annualized volatility in percentage points.
+annualize_vol <- function(sum_sq, h, trading_days = TRADING_DAYS) {
   100 * sqrt(sum_sq * trading_days / h)
 }
 
-#' Realised volatility over the next `h` trading days
+#' Realized volatility over the next `h` trading days
 #'
 #' The value at day `t` uses returns on days `t + 1` to `t + h`, so it is the
 #' quantity a forecast made at the close of day `t` is trying to predict.
 #'
 #' @param ret Daily log returns.
 #' @param h Horizon in trading days.
-#' @return Annualised forward realised volatility; the last `h` values are `NA`.
+#' @return Annualized forward realized volatility; the last `h` values are `NA`.
 realized_vol_forward <- function(ret, h = HORIZON) {
-  annualise_vol(lead(rolling_sum(ret^2, h), h), h)
+  annualize_vol(lead(rolling_sum(ret^2, h), h), h)
 }
 
-#' Realised volatility over the last `h` trading days
+#' Realized volatility over the last `h` trading days
 #'
 #' The value at day `t` uses returns on days `t - h + 1` to `t`, so it is
 #' known at the close of day `t`.
 #'
 #' @inheritParams realized_vol_forward
-#' @return Annualised trailing realised volatility.
+#' @return Annualized trailing realized volatility.
 realized_vol_trailing <- function(ret, h = HORIZON) {
-  annualise_vol(rolling_sum(ret^2, h), h)
+  annualize_vol(rolling_sum(ret^2, h), h)
 }
 
 #' Simple return over the next `h` trading days
@@ -60,7 +60,7 @@ forward_return <- function(price, h = HORIZON) {
   100 * (lead(price, h) / price - 1)
 }
 
-#' Add returns and realised-volatility columns to the market data
+#' Add returns and realized-volatility columns to the market data
 #'
 #' @param market Tibble from `load_market_data()`.
 #' @inheritParams realized_vol_forward

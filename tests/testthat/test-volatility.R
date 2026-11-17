@@ -1,11 +1,11 @@
-test_that("constant 1% daily moves annualise to 100 * sqrt(252) / 100", {
+test_that("constant 1% daily moves annualize to 100 * sqrt(252) / 100", {
   ret <- c(NA, rep(0.01, 60))
   rv <- realized_vol_trailing(ret, h = 21)
 
   expect_equal(rv[30], 100 * sqrt(252) * 0.01)
 })
 
-test_that("forward realised vol at t uses only returns t+1 to t+h", {
+test_that("forward realized vol at t uses only returns t+1 to t+h", {
   h <- 5
   ret <- rep(0, 30)
   ret[11] <- 0.05
