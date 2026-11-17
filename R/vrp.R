@@ -88,6 +88,9 @@ summarise_episodes <- function(df, episodes = stress_episodes()) {
 
 #' Average outcomes by quintile of the ex-ante VRP
 #'
+#' Quintile breakpoints use the full sample, so this is a description of the
+#' data, not a tradable rule (see `monthly_trades()` for that).
+#'
 #' @param df Tibble from `add_vrp()` with `spy_fwd_ret`.
 #' @return One row per quintile (1 = lowest VRP) with mean VRP, VIX, trailing
 #'   and forward realized vol, short-variance P&L and SPY forward return.
@@ -97,14 +100,14 @@ vrp_quintile_table <- function(df) {
     group_by(quintile) |>
     summarise(
       days = n(),
-      vrp_ex_ante = mean(vrp_ex_ante),
-      vix = mean(vix),
-      rv_trailing = mean(rv_trailing),
-      rv_forward = mean(rv_forward),
-      rv_change = mean(rv_forward - rv_trailing),
-      short_var_pnl = mean(short_var_pnl),
+      mean_vrp_ex_ante = mean(vrp_ex_ante),
+      mean_vix = mean(vix),
+      mean_rv_trailing = mean(rv_trailing),
+      mean_rv_forward = mean(rv_forward),
+      mean_rv_change = mean(rv_forward - rv_trailing),
+      mean_short_var_pnl = mean(short_var_pnl),
       pct_pnl_positive = 100 * mean(short_var_pnl > 0),
-      spy_fwd_ret = mean(spy_fwd_ret),
+      mean_spy_fwd_ret = mean(spy_fwd_ret),
       .groups = "drop"
     )
 }
@@ -113,11 +116,11 @@ vrp_quintile_table <- function(df) {
 #'
 #' @param df Tibble from `add_vrp()` with `spy_fwd_ret`.
 #' @param lag Newey-West lag.
-#' @return Tibble with one row per regression: the outcome, the controls, the
-#'   VRP slope with its HAC t-statistic and p-value, and R-squared.
+#' @return Tibble with one row per regression: the outcome, the VRP slope with
+#'   its HAC standard error, t-statistic and p-value, and R-squared.
 vrp_predictive_regressions <- function(df, lag = HAC_LAG) {
   models <- tibble::tribble(
-    ~outcome,                          ~formula,
+    ~outcome,                             ~formula,
     "Future realized vol",                rv_forward ~ vrp_ex_ante,
     "Future realized vol, given trailing", rv_forward ~ vrp_ex_ante + rv_trailing,
     "Change in realized vol",             I(rv_forward - rv_trailing) ~ vrp_ex_ante,
@@ -135,27 +138,53 @@ vrp_predictive_regressions <- function(df, lag = HAC_LAG) {
     select(outcome, estimate, std_error, t_stat, p_value, r_squared)
 }
 
+#' Median of all values up to and including each position
+#'
+#' @param x Numeric vector, oldest first.
+#' @return Vector the same length as `x`; `NA` until the first non-missing value.
+expanding_median <- function(x) {
+  vapply(
+    seq_along(x),
+    \(i) {
+      past <- x[seq_len(i)]
+      if (all(is.na(past))) NA_real_ else stats::median(past, na.rm = TRUE)
+    },
+    numeric(1)
+  )
+}
+
+#' Add the trading signal: ex-ante VRP above its median to date
+#'
+#' The expanding median means the threshold only uses information available
+#' on the day; a full-sample median would leak future data into the signal.
+#' Run this on the full history, before trimming to the evaluation sample, so
+#' the threshold has the longest possible burn-in.
+#'
+#' @param df Tibble from `add_vrp()`, sorted by date.
+#' @return `df` with `vrp_median_to_date` and logical `high_vrp`.
+add_vrp_signal <- function(df) {
+  df |>
+    arrange(date) |>
+    mutate(
+      vrp_median_to_date = expanding_median(vrp_ex_ante),
+      high_vrp = vrp_ex_ante > vrp_median_to_date
+    )
+}
+
 #' Non-overlapping monthly short-variance trades
 #'
 #' Samples every `h`-th day so each trade's 21-day window is distinct, which
 #' gives honest statistics without needing HAC corrections.
 #'
-#' @param df Tibble from `add_vrp()`.
+#' @param df Tibble from `add_vrp_signal()`.
 #' @param h Holding period in trading days.
-#' @return Every `h`-th row of `df`, with `high_vrp` flagging trades opened
-#'   when the ex-ante VRP was above its median *to date*.
-monthly_trades <- function(df, h = HORIZON) {
+#' @param offset Which day of the first `h`-day cycle to start on. Results
+#'   should not hinge on this arbitrary choice; the report checks all offsets.
+#' @return Every `h`-th row of `df`, starting at row `offset`.
+monthly_trades <- function(df, h = HORIZON, offset = 1) {
   df |>
     arrange(date) |>
-    slice(seq(1, n(), by = h)) |>
-    mutate(
-      # Expanding median avoids using the full-sample median, which would
-      # leak future information into the trading signal.
-      vrp_median_to_date = map_dbl(
-        row_number(), \(i) stats::median(df$vrp_ex_ante[df$date <= date[i]])
-      ),
-      high_vrp = vrp_ex_ante > vrp_median_to_date
-    )
+    slice(seq(offset, n(), by = h))
 }
 
 #' Performance of always-short versus VRP-filtered short-variance strategies
@@ -187,6 +216,40 @@ strategy_summary <- function(trades, h = HORIZON) {
       worst = min(active),
       total = sum(pnl)
     )
+  }) |>
+    list_rbind()
+}
+
+#' Welch t-test of P&L in high-VRP versus low-VRP months
+#'
+#' @param trades Tibble from `monthly_trades()`.
+#' @return One-row tibble with both means, the difference, t-statistic and
+#'   p-value.
+vrp_filter_test <- function(trades) {
+  high <- trades$short_var_pnl[trades$high_vrp]
+  low <- trades$short_var_pnl[!trades$high_vrp]
+  test <- stats::t.test(high, low)
+
+  tibble::tibble(
+    mean_high = mean(high),
+    mean_low = mean(low),
+    difference = mean_high - mean_low,
+    t_stat = unname(test$statistic),
+    p_value = test$p.value
+  )
+}
+
+#' Strategy results for every possible monthly start offset
+#'
+#' @param df Tibble from `add_vrp_signal()`.
+#' @param h Holding period in trading days.
+#' @return Tibble with one row per offset and strategy, from `strategy_summary()`,
+#'   joined with the `vrp_filter_test()` p-value for that offset.
+strategy_by_offset <- function(df, h = HORIZON) {
+  map(seq_len(h), \(offset) {
+    trades <- monthly_trades(df, h, offset)
+    strategy_summary(trades, h) |>
+      mutate(offset = offset, filter_p_value = vrp_filter_test(trades)$p_value)
   }) |>
     list_rbind()
 }

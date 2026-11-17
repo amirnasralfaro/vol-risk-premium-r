@@ -24,18 +24,22 @@ test_that("episode summary covers every day exactly once", {
   expect_equal(summary$days[summary$episode == "2008: financial crisis"], 366)
 })
 
-test_that("monthly trades use only past data for the VRP signal", {
+test_that("the VRP signal uses only data up to each day", {
   df <- tibble::tibble(
-    date = seq(as.Date("2020-01-01"), by = "day", length.out = 63),
-    vrp_ex_ante = c(rep(1, 21), rep(5, 21), rep(-100, 21)),
-    short_var_pnl = 1
+    date = seq(as.Date("2020-01-01"), by = "day", length.out = 5),
+    vrp_ex_ante = c(NA, 1, 3, 2, -50)
   )
-  trades <- monthly_trades(df, h = 21)
+  out <- add_vrp_signal(df)
 
-  expect_equal(nrow(trades), 3)
-  # The second trade's median is over days 1-22, unaffected by later -100s.
-  expect_equal(trades$vrp_median_to_date[2], 1)
-  expect_true(trades$high_vrp[2])
+  expect_equal(out$vrp_median_to_date, c(NA, 1, 2, 2, 1.5))
+  expect_equal(out$high_vrp, c(NA, FALSE, TRUE, FALSE, FALSE))
+})
+
+test_that("monthly trades take every h-th day from the chosen offset", {
+  df <- tibble::tibble(date = seq(as.Date("2020-01-01"), by = "day", length.out = 63))
+
+  expect_equal(monthly_trades(df, h = 21)$date, df$date[c(1, 22, 43)])
+  expect_equal(monthly_trades(df, h = 21, offset = 5)$date, df$date[c(5, 26, 47)])
 })
 
 test_that("filtered strategies count months out of the market as zero", {
