@@ -72,7 +72,7 @@ toolchain if packages build from source. `nloptr` (a `rugarch` dependency)
 also needs NLopt; on macOS with Homebrew, run `brew install nlopt`.
 
 ```sh
-git clone https://github.com/sling54/vol-risk-premium-r.git
+git clone https://github.com/amirnasralfaro/vol-risk-premium-r.git
 cd vol-risk-premium-r
 Rscript -e 'install.packages("renv"); renv::restore()'   # exact package versions
 make all          # tests, GARCH forecasts (about 1 min, parallel), report
